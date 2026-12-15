@@ -67,6 +67,11 @@ export async function GET(request) {
 
       const audioFormats = rawFormats
         .filter((f) => f.vcodec === 'none' && f.acodec !== 'none')
+        .sort(
+          (a, b) =>
+            (b.language_preference ?? -1) - (a.language_preference ?? -1) ||
+            (b.abr || 0) - (a.abr || 0)
+        )
         .map((f) => ({
           quality: `${Math.round(f.abr || 0)}kbps`,
           type: 'audio',
@@ -77,6 +82,7 @@ export async function GET(request) {
 
       const videoFormats = rawFormats
         .filter((f) => f.vcodec !== 'none' && f.ext === 'mp4' && (f.height || 0) <= 1080)
+        .sort((a, b) => (b.height || 0) - (a.height || 0))
         .map((f) => ({
           quality: `${f.height}p`,
           type: 'video',
@@ -85,10 +91,7 @@ export async function GET(request) {
           height: f.height,
         }));
 
-      const allFormats = [
-        ...audioFormats.sort((a, b) => (b.abr || 0) - (a.abr || 0)),
-        ...videoFormats.sort((a, b) => (b.height || 0) - (a.height || 0)),
-      ];
+      const allFormats = [...audioFormats, ...videoFormats];
 
       const resolvedId = info.id || videoId;
       const result = {

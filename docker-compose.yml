@@ -7,10 +7,9 @@ services:
     ports:
       - "3100:3000"
     restart: unless-stopped
-    tmpfs:
-      - /app/tmp:size=1024m,mode=1777
     volumes:
       - yt-dlp-cache:/var/cache/yt-dlp
+      - yt-dlp-tmp:/app/tmp
     environment:
       - NODE_ENV=production
       - NODE_OPTIONS=--max-old-space-size=256
@@ -98,3 +97,4 @@ services:
 
 volumes:
   yt-dlp-cache:
+  yt-dlp-tmp:

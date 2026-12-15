@@ -15,12 +15,16 @@ import {
 async function fetchWithRetry(url, options = {}, retries = 1) {
   let lastError;
   for (let attempt = 0; attempt <= retries; attempt++) {
+    const t0 = performance.now();
     try {
       return await fetch(url, { cache: 'no-store', ...options });
     } catch (err) {
       lastError = err;
-      if (attempt < retries) {
+      // 유휴 Keep-Alive 소켓 끊김(즉시 실패, <2.5초)일 때만 자동 재시도하고 장시간 실행 실패는 중복 실행 방지
+      if (attempt < retries && performance.now() - t0 < 2500) {
         await new Promise((r) => setTimeout(r, 300));
+      } else {
+        break;
       }
     }
   }

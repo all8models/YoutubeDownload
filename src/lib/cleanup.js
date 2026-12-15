@@ -4,14 +4,15 @@ import crypto from 'crypto';
 import { NextResponse } from 'next/server';
 import { rawInfoJsonCache, extractVideoId } from './cache';
 
-// 마지막 클린업 실행 타임스탬프 (불필요한 디스크 I/O 방지용 10분 쓰로틀링)
+// 마지막 클린업 실행 타임스탬프 (불필요한 디스크 I/O 방지용 5분 쓰로틀링)
 let lastCleanupTime = 0;
-const CLEANUP_THROTTLE_MS = 10 * 60 * 1000;
+const CLEANUP_THROTTLE_MS = 5 * 60 * 1000;
 let initializedTempDir = null;
 
 /**
  * 임시 디렉토리 경로를 반환하고 최초 1회 생성합니다.
- * - Docker 환경에서는 tmpfs(RAM 디스크)로 마운트된 /app/tmp를 사용하여 물리 디스크 I/O를 제거합니다.
+ * - Docker 환경에서는 overlayfs를 우회하는 전용 네이티브 볼륨(/app/tmp)을 사용하여
+ *   단편 영상은 Linux Page Cache(RAM) 속도로 처리하고, 수 GB의 장편 1080p 영상도 ENOSPC 없이 병합합니다.
  */
 export function ensureTempDir() {
   if (initializedTempDir) return initializedTempDir;
@@ -43,7 +44,7 @@ export function createUniqueTempPath(ext) {
 
 /**
  * /api/info 단계에서 캐싱해 둔 경량 info_dict가 있다면 임시 .info.json 파일로 기록하고 경로를 반환합니다.
- * (yt-dlp --load-info-json에 전달하여 2.5~3.5초의 YouTube 재추출 과정을 생략)
+ * - 기록 도중 디스크 오류 발생 시 생성된 0바이트 잔여 파일을 즉시 삭제합니다.
  *
  * @param {string} url
  * @returns {Promise<string|null>}
@@ -55,23 +56,56 @@ export async function prepareCachedInfoJsonFile(url) {
   const cachedInfo = rawInfoJsonCache.get(videoId);
   if (!cachedInfo) return null;
 
+  const infoPath = createUniqueTempPath('info.json');
   try {
-    const infoPath = createUniqueTempPath('info.json');
-    await fs.promises.writeFile(/*turbopackIgnore: true*/ infoPath, JSON.stringify(cachedInfo), 'utf8');
+    await fs.promises.writeFile(
+      /*turbopackIgnore: true*/ infoPath,
+      JSON.stringify(cachedInfo),
+      'utf8'
+    );
     return infoPath;
   } catch (err) {
     console.warn('[cleanup] Failed to write cached info.json:', err.message);
+    await removeTempFileArtifacts(infoPath);
     return null;
   }
 }
 
 /**
- * 지정된 임시 파일 및 yt-dlp 부속 조각 파일(.part, .ytdl)을 안전하게 삭제합니다.
+ * 지정된 임시 파일 및 yt-dlp/ffmpeg가 생성하는 모든 파생 중간 파일을 접두사(stem) 기반으로 전수 삭제합니다.
+ * - 대상 포함: <stem>.mp4, <stem>.temp.mp4, <stem>.f399.mp4, <stem>.f140-27.m4a, <stem>.part, <stem>.ytdl 등
  *
  * @param {string|null|undefined} tempPath
  */
 export async function removeTempFileArtifacts(tempPath) {
   if (!tempPath) return;
+
+  const dir = path.dirname(/*turbopackIgnore: true*/ tempPath);
+  const baseName = path.basename(tempPath);
+  const stem = baseName.replace(/\.(mp3|mp4|info\.json)$/i, '');
+
+  // 고유 타임스탬프-UUID 접두사(최소 20자 이상)인 경우 디렉토리 내 동일 stem 파생 파일 전체 삭제
+  if (stem && stem.length >= 20) {
+    try {
+      const files = await fs.promises.readdir(/*turbopackIgnore: true*/ dir);
+      const matched = files.filter((f) => f === baseName || f.startsWith(`${stem}.`));
+      await Promise.allSettled(
+        matched.map(async (file) => {
+          const fullPath = path.join(/*turbopackIgnore: true*/ dir, file);
+          try {
+            await fs.promises.unlink(/*turbopackIgnore: true*/ fullPath);
+          } catch (err) {
+            if (err.code !== 'ENOENT') {
+              console.error(`[cleanup] Failed to delete temp artifact ${fullPath}:`, err);
+            }
+          }
+        })
+      );
+      return;
+    } catch {}
+  }
+
+  // 폴백: 기본 후보군 직접 삭제
   const candidates = [tempPath, `${tempPath}.part`, `${tempPath}.ytdl`];
   await Promise.allSettled(
     candidates.map(async (filePath) => {
@@ -87,21 +121,22 @@ export async function removeTempFileArtifacts(tempPath) {
 }
 
 /**
- * 오래된 임시 다운로드 파일을 삭제합니다. (30분 이상 경과한 파일)
- * 요청마다 발생하는 디스크 탐색을 줄이기 위해 최소 10분 간격으로만 실행됩니다.
+ * 오래된 임시 다운로드 파일을 삭제합니다. (기본 20분 이상 경과한 고아 파일 정리)
+ *
+ * @param {{ force?: boolean, maxAgeMs?: number }} [options]
  */
-export async function cleanupOldTempFiles() {
+export async function cleanupOldTempFiles(options = {}) {
   const now = Date.now();
-  if (now - lastCleanupTime < CLEANUP_THROTTLE_MS) {
+  if (!options.force && now - lastCleanupTime < CLEANUP_THROTTLE_MS) {
     return;
   }
   lastCleanupTime = now;
 
   const tempDir = ensureTempDir();
+  const maxAgeMs = options.maxAgeMs ?? 20 * 60 * 1000;
+
   try {
     const files = await fs.promises.readdir(/*turbopackIgnore: true*/ tempDir);
-    const maxAgeMs = 30 * 60 * 1000; // 30분 (tmpfs 메모리 보호를 위해 단축)
-
     await Promise.allSettled(
       files.map(async (file) => {
         const filePath = path.join(/*turbopackIgnore: true*/ tempDir, file);
@@ -141,7 +176,7 @@ export async function createStreamingFileResponse(tempPath, { contentType, filen
     cleanedUp = true;
     try {
       await fileHandle.close();
-    } catch { }
+    } catch {}
     await removeTempFileArtifacts(tempPath);
   };
 
@@ -159,7 +194,6 @@ export async function createStreamingFileResponse(tempPath, { contentType, filen
     }
   }
 
-  // 256KB 청크 + 단일 재사용 버퍼로 read() 시스템 콜 횟수 4배 절감 및 GC 압력 최소화
   const CHUNK_SIZE = 256 * 1024;
   const reusableBuffer = Buffer.allocUnsafe(CHUNK_SIZE);
 
@@ -168,7 +202,7 @@ export async function createStreamingFileResponse(tempPath, { contentType, filen
       if (cleanedUp) {
         try {
           controller.close();
-        } catch { }
+        } catch {}
         return;
       }
       try {
@@ -177,7 +211,6 @@ export async function createStreamingFileResponse(tempPath, { contentType, filen
           await cleanupOnce();
           controller.close();
         } else {
-          // 정확히 읽힌 크기만큼만 독립 Uint8Array 복사본 생성
           const chunkCopy = new Uint8Array(bytesRead);
           chunkCopy.set(reusableBuffer.subarray(0, bytesRead));
           controller.enqueue(chunkCopy);
@@ -186,7 +219,7 @@ export async function createStreamingFileResponse(tempPath, { contentType, filen
         await cleanupOnce();
         try {
           controller.error(err);
-        } catch { }
+        } catch {}
       }
     },
     async cancel() {
@@ -221,6 +254,12 @@ export function classifyDownloadError(error, defaultMessage = 'Failed to downloa
     return {
       errorMessage: '다운로드 요청이 취소되었습니다.',
       statusCode: 499,
+    };
+  }
+  if (errStr.includes('No space left on device') || errStr.includes('ENOSPC')) {
+    return {
+      errorMessage: '서버 임시 저장 공간이 부족하여 병합에 실패했습니다. 잠시 후 다시 시도해주세요.',
+      statusCode: 507,
     };
   }
   if (errStr.includes('blocked due to the claimed content')) {

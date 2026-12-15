@@ -68,7 +68,6 @@ async function handleMp4Download(request, rawUrl, rawQuality, method) {
         output: tempPath,
         noWarnings: true,
         noPlaylist: true,
-        noPart: true,
         concurrentFragments: 8,
         mergeOutputFormat: 'mp4',
         postprocessorArgs: 'ffmpeg:-threads 0 -movflags +faststart',
