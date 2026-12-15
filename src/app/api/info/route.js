@@ -78,7 +78,24 @@ export async function GET(request) {
           format_id: f.format_id,
           ext: f.ext,
           abr: f.abr,
+          language: f.language || null,
+          isOriginal: (f.language_preference ?? -1) >= 10,
+          formatNote: f.format_note || null,
         }));
+
+      // 해당 영상에서 감지된 고유 오디오 언어 목록 추출
+      const langMap = new Map();
+      for (const af of audioFormats) {
+        if (!af.language) continue;
+        const primaryCode = af.language.split('-')[0].toLowerCase();
+        if (!langMap.has(primaryCode) || af.isOriginal) {
+          langMap.set(primaryCode, {
+            code: primaryCode,
+            isOriginal: af.isOriginal,
+          });
+        }
+      }
+      const availableAudioLanguages = Array.from(langMap.values());
 
       const videoFormats = rawFormats
         .filter((f) => f.vcodec !== 'none' && f.ext === 'mp4' && (f.height || 0) <= 1080)
@@ -105,6 +122,7 @@ export async function GET(request) {
           ? `https://i.ytimg.com/vi/${resolvedId}/mqdefault.jpg`
           : info.thumbnail,
         duration: info.duration,
+        availableAudioLanguages,
         formats: allFormats,
       };
 

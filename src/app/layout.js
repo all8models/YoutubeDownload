@@ -1,16 +1,4 @@
-/* Next.js Geist 폰트 설정 - Google Fonts 기반의 기본 UI 폰트 */
-import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
-
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
 
 export const metadata = {
   title: "YouTube to MP3 / MP4 Downloader",
@@ -20,15 +8,12 @@ export const metadata = {
 
 /**
  * 루트 레이아웃 컴포넌트
+ * - 외부 Google Fonts 빌드 타임 네트워크 의존성을 제거하여 오프라인/폐쇄망 환경에서도 즉시 빌드 가능하도록 구성
  * - YouTube 썸네일 CDN(i.ytimg.com) 사전 연결(preconnect)로 이미지 TLS 핸드셰이크 지연 제거
  */
 export default function RootLayout({ children }) {
   return (
-    <html
-      lang="ko"
-      suppressHydrationWarning
-      className={`${geistSans.variable} ${geistMono.variable}`}
-    >
+    <html lang="ko" suppressHydrationWarning>
       <head>
         <link rel="preconnect" href="https://i.ytimg.com" crossOrigin="anonymous" />
         <link rel="dns-prefetch" href="https://i.ytimg.com" />

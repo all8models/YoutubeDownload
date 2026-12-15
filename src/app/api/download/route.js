@@ -17,7 +17,12 @@ import {
   createStreamingFileResponse,
   classifyDownloadError,
 } from '../../../lib/cleanup';
-import { validateYouTubeUrl, validateFormatId } from '../../../lib/youtubeHelpers';
+import {
+  validateYouTubeUrl,
+  validateFormatId,
+  validateAudioLang,
+  buildMp3FormatSelector,
+} from '../../../lib/youtubeHelpers';
 
 const tracer = trace.getTracer('youtube-downloader-download-api');
 const meter = metrics.getMeter('youtube-downloader-download-api');
@@ -44,13 +49,12 @@ function appendCappedStderr(chunks, totalRef, chunk) {
  * - 첫 번째 MP3 오디오 청크가 생성되는 즉시(~1~1.5초) HTTP 200 응답을 시작하여 TTFB를 극적으로 단축
  * - 만약 첫 청크 생성 전에 403/비공개/저작권 차단 에러가 발생하면 JSON 에러 응답을 그대로 유지
  */
-function openZeroDiskMp3Stream({ url, formatId, infoJsonPath, signal, onFinalize }) {
+function openZeroDiskMp3Stream({ url, formatSelector, infoJsonPath, signal, onFinalize }) {
   return new Promise((resolve, reject) => {
     const cacheDir = getYtdlCacheDir();
-    const resolvedFormat = formatId === 'bestaudio' ? 'bestaudio/best' : formatId;
 
     const flags = {
-      format: resolvedFormat,
+      format: formatSelector,
       noWarnings: true,
       noPlaylist: true,
       noPart: true,
@@ -274,7 +278,7 @@ function openZeroDiskMp3Stream({ url, formatId, infoJsonPath, signal, onFinalize
 /**
  * MP3 다운로드 공통 처리 핸들러 (GET / POST 공용)
  */
-async function handleMp3Download(request, rawUrl, rawFormatId, method) {
+async function handleMp3Download(request, rawUrl, rawFormatId, rawAudioLang, method) {
   const startTime = process.hrtime();
   const spanName = `api-download-mp3-${method.toLowerCase()}`;
 
@@ -293,14 +297,24 @@ async function handleMp3Download(request, rawUrl, rawFormatId, method) {
     return NextResponse.json({ error: formatValidation.error }, { status: 400 });
   }
 
+  const langValidation = validateAudioLang(rawAudioLang);
+  if (!langValidation.valid) {
+    return NextResponse.json({ error: langValidation.error }, { status: 400 });
+  }
+
   const url = urlValidation.url;
   const formatId = formatValidation.formatId;
+  const audioLang = langValidation.audioLang;
+  const formatSelector = buildMp3FormatSelector(formatId, audioLang);
+  const downloadFilename =
+    audioLang !== 'original' ? `download_${audioLang}.mp3` : 'download.mp3';
 
   // 1. 기본 경로: Zero-Disk 실시간 파이프 스트리밍 (ytdlBinary + ffmpegBinary 모두 존재할 때)
   if (ytdlBinary && ffmpegBinary) {
     const span = tracer.startSpan(spanName);
     span.setAttribute('download.format', 'mp3');
     span.setAttribute('download.format_id', formatId);
+    span.setAttribute('download.audio_lang', audioLang);
     span.setAttribute('download.url', url);
     span.setAttribute('download.mode', 'zero-disk-pipe');
 
@@ -320,7 +334,7 @@ async function handleMp3Download(request, rawUrl, rawFormatId, method) {
       if (infoJsonPath) {
         const pathToRemove = infoJsonPath;
         infoJsonPath = null;
-        removeTempFileArtifacts(pathToRemove).catch(() => { });
+        removeTempFileArtifacts(pathToRemove).catch(() => {});
       }
 
       const diff = process.hrtime(startTime);
@@ -353,7 +367,7 @@ async function handleMp3Download(request, rawUrl, rawFormatId, method) {
           span.setAttribute('yt-dlp.reused_info_json', true);
           webStream = await openZeroDiskMp3Stream({
             url,
-            formatId,
+            formatSelector,
             infoJsonPath,
             signal: request.signal,
             onFinalize: closeSpanAndSlot,
@@ -368,7 +382,7 @@ async function handleMp3Download(request, rawUrl, rawFormatId, method) {
           span.setAttribute('yt-dlp.reused_info_json_fallback', true);
           webStream = await openZeroDiskMp3Stream({
             url,
-            formatId,
+            formatSelector,
             infoJsonPath: null,
             signal: request.signal,
             onFinalize: closeSpanAndSlot,
@@ -377,7 +391,7 @@ async function handleMp3Download(request, rawUrl, rawFormatId, method) {
       } else {
         webStream = await openZeroDiskMp3Stream({
           url,
-          formatId,
+          formatSelector,
           infoJsonPath: null,
           signal: request.signal,
           onFinalize: closeSpanAndSlot,
@@ -386,9 +400,10 @@ async function handleMp3Download(request, rawUrl, rawFormatId, method) {
 
       const headers = new Headers();
       headers.set('Content-Type', 'audio/mpeg');
-      headers.set('Content-Disposition', 'attachment; filename="download.mp3"');
+      headers.set('Content-Disposition', `attachment; filename="${downloadFilename}"`);
       headers.set('Cache-Control', 'no-store');
       headers.set('X-Stream-Mode', 'zero-disk-pipe');
+      headers.set('X-Audio-Lang', audioLang);
 
       return new NextResponse(webStream, { headers });
     } catch (error) {
@@ -410,7 +425,7 @@ async function handleMp3Download(request, rawUrl, rawFormatId, method) {
     try {
       tempPath = createUniqueTempPath('mp3');
       const ytdlFlags = {
-        format: formatId,
+        format: formatSelector,
         output: tempPath,
         noWarnings: true,
         noPlaylist: true,
@@ -429,9 +444,10 @@ async function handleMp3Download(request, rawUrl, rawFormatId, method) {
 
       const { response, size } = await createStreamingFileResponse(tempPath, {
         contentType: 'audio/mpeg',
-        filename: 'download.mp3',
+        filename: downloadFilename,
         signal: request.signal,
       });
+      response.headers.set('X-Audio-Lang', audioLang);
 
       span.setAttribute('download.file_size', size);
       span.setStatus({ code: SpanStatusCode.OK });
@@ -458,7 +474,7 @@ export async function POST(request) {
   } catch {
     return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
   }
-  return handleMp3Download(request, body.url, body.format_id, 'POST');
+  return handleMp3Download(request, body.url, body.format_id, body.audio_lang, 'POST');
 }
 
 export async function GET(request) {
@@ -467,6 +483,7 @@ export async function GET(request) {
     request,
     searchParams.get('url'),
     searchParams.get('format_id'),
+    searchParams.get('audio_lang'),
     'GET'
   );
 }

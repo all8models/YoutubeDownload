@@ -10,6 +10,31 @@ import {
 } from '../lib/fileDownload';
 
 /**
+ * 선호 오디오 언어 선택 옵션 목록
+ * - 선택한 언어 트랙(더빙/다국어)이 영상에 존재하면 우선 선택하고,
+ *   없는 영상에서는 에러 없이 원본(기본) 오디오로 자동 폴백됩니다.
+ */
+const PREFERRED_AUDIO_OPTIONS = [
+  { value: 'original', label: '원본 (기본)' },
+  { value: 'ko', label: '한국어 우선' },
+  { value: 'en', label: '영어 우선' },
+  { value: 'ja', label: '일본어 우선' },
+  { value: 'zh', label: '중국어 우선' },
+  { value: 'es', label: '스페인어 우선' },
+  { value: 'fr', label: '프랑스어 우선' },
+  { value: 'de', label: '독일어 우선' },
+  { value: 'pt', label: '포르투갈어 우선' },
+  { value: 'ru', label: '러시아어 우선' },
+  { value: 'hi', label: '힌디어 우선' },
+  { value: 'id', label: '인도네시아어 우선' },
+  { value: 'vi', label: '베트남어 우선' },
+  { value: 'th', label: '태국어 우선' },
+];
+
+const VALID_OPTION_VALUES = new Set(PREFERRED_AUDIO_OPTIONS.map((opt) => opt.value));
+const AUDIO_LANG_STORAGE_KEY = 'preferredAudioLang';
+
+/**
  * 일시적 네트워크/Keep-Alive 소켓 끊김(TypeError: Failed to fetch) 시 자동 재시도하는 fetch 래퍼
  */
 async function fetchWithRetry(url, options = {}, retries = 1) {
@@ -53,6 +78,7 @@ function formatDuration(seconds) {
 const VideoCardItem = memo(function VideoCardItem({
   video,
   isShortsList,
+  audioLang,
   mp3Task,
   mp4720Task,
   mp41080Task,
@@ -112,7 +138,7 @@ const VideoCardItem = memo(function VideoCardItem({
 
         <div className="playlist-download-buttons">
           <DownloadButton
-            onClick={() => onDownload(video.url, video.title, 'mp3', 720)}
+            onClick={() => onDownload(video.url, video.title, 'mp3', 720, audioLang)}
             isQueued={mp3Task?.phase === 'queued'}
             isLoading={mp3Task?.phase === 'loading'}
             isCompleted={mp3Task?.phase === 'done'}
@@ -121,7 +147,7 @@ const VideoCardItem = memo(function VideoCardItem({
             label="MP3"
           />
           <DownloadButton
-            onClick={() => onDownload(video.url, video.title, 'mp4', 720)}
+            onClick={() => onDownload(video.url, video.title, 'mp4', 720, audioLang)}
             isQueued={mp4720Task?.phase === 'queued'}
             isLoading={mp4720Task?.phase === 'loading'}
             isCompleted={mp4720Task?.phase === 'done'}
@@ -130,7 +156,7 @@ const VideoCardItem = memo(function VideoCardItem({
             label="720p"
           />
           <DownloadButton
-            onClick={() => onDownload(video.url, video.title, 'mp4', 1080)}
+            onClick={() => onDownload(video.url, video.title, 'mp4', 1080, audioLang)}
             isQueued={mp41080Task?.phase === 'queued'}
             isLoading={mp41080Task?.phase === 'loading'}
             isCompleted={mp41080Task?.phase === 'done'}
@@ -152,14 +178,39 @@ export default function VideoListView({
   count,
   videos,
   listType = 'video',
+  availableAudioLanguages = [],
   downloadDirHandle,
 }) {
-  // 단일 상태 맵으로 대기/진행률/완료 상태를 통합 관리하여 상태 업데이트 횟수 최소화
-  // 값 구조: { phase: 'queued' | 'loading' | 'done', text?: string }
+  // 단일 상태 맵으로 대기/진행률/완료 상태를 통합 관리
+  // 키 구조: `${videoUrl}-${type}-${quality}-${selectedAudioLang}` (언어 변경 시 독립 다운로드 허용)
   const [taskMap, setTaskMap] = useState({});
   const [error, setError] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
+  const [audioLang, setAudioLang] = useState(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const saved = localStorage.getItem(AUDIO_LANG_STORAGE_KEY);
+        if (saved && VALID_OPTION_VALUES.has(saved)) {
+          return saved;
+        }
+      } catch {
+        // 스토리지 접근 제한 환경에서는 기본값('original') 사용
+      }
+    }
+    return 'original';
+  });
+
   const ITEMS_PER_PAGE = 20;
+
+  const handleAudioLangChange = (e) => {
+    const nextLang = VALID_OPTION_VALUES.has(e.target.value) ? e.target.value : 'original';
+    setAudioLang(nextLang);
+    try {
+      localStorage.setItem(AUDIO_LANG_STORAGE_KEY, nextLang);
+    } catch {
+      // 스토리지 쓰기 제한 시 메모리 상태만 유지
+    }
+  };
 
   const updateTask = useCallback((key, nextValue) => {
     setTaskMap((prev) => {
@@ -182,18 +233,22 @@ export default function VideoListView({
   }, []);
 
   const downloadVideo = useCallback(
-    async (videoUrl, videoTitle, type, quality = 720) => {
-      const loadKey = `${videoUrl}-${type}-${quality}`;
+    async (videoUrl, videoTitle, type, quality = 720, selectedLang = 'original') => {
+      const effectiveLang = VALID_OPTION_VALUES.has(selectedLang) ? selectedLang : 'original';
+      const loadKey = `${videoUrl}-${type}-${quality}-${effectiveLang}`;
       setError('');
 
+      const langQuery =
+        effectiveLang !== 'original' ? `&audio_lang=${encodeURIComponent(effectiveLang)}` : '';
       const endpoint =
         type === 'mp3'
-          ? `/api/download?url=${encodeURIComponent(videoUrl)}&format_id=bestaudio`
-          : `/api/download/mp4?url=${encodeURIComponent(videoUrl)}&quality=${quality}`;
+          ? `/api/download?url=${encodeURIComponent(videoUrl)}&format_id=bestaudio${langQuery}`
+          : `/api/download/mp4?url=${encodeURIComponent(videoUrl)}&quality=${quality}${langQuery}`;
 
       const safeTitle = (videoTitle || listType).replace(/[/\\?%*:|"<>]/g, '-');
+      const langSuffix = effectiveLang !== 'original' ? ` [${effectiveLang.toUpperCase()}]` : '';
       const ext = type === 'mp3' ? '.mp3' : '.mp4';
-      const targetFilename = `${safeTitle}${ext}`;
+      const targetFilename = `${safeTitle}${langSuffix}${ext}`;
 
       try {
         // 1. 사용자 클릭 제스처 활성 시점에 폴더 권한 및 중복 파일명 선행 확정
@@ -264,6 +319,9 @@ export default function VideoListView({
   const startIndex = (safeCurrentPage - 1) * ITEMS_PER_PAGE;
   const currentVideos = videos.slice(startIndex, startIndex + ITEMS_PER_PAGE);
   const isShortsList = listType === 'short';
+  const multiAudioCount = Array.isArray(availableAudioLanguages)
+    ? availableAudioLanguages.length
+    : 0;
 
   const handlePageChange = (page) => {
     setCurrentPage(page);
@@ -276,12 +334,58 @@ export default function VideoListView({
   return (
     <div className="video-list-view playlist-view">
       <div className="playlist-header">
-        <h2 className="playlist-title">{title}</h2>
-        <span className="playlist-count">
-          {count} {listType}
-          {count !== 1 ? 's' : ''}
-        </span>
+        <div className="playlist-header-main">
+          <h2 className="playlist-title">{title}</h2>
+          <span className="playlist-count">
+            {count} {listType}
+            {count !== 1 ? 's' : ''}
+          </span>
+          {multiAudioCount > 1 && (
+            <span className="multi-audio-badge" title="다국어 더빙 오디오 트랙이 포함된 영상입니다.">
+              다국어 오디오 {multiAudioCount}개
+            </span>
+          )}
+        </div>
+
+        <div
+          className="audio-lang-control"
+          title="선호 언어 더빙 트랙이 있으면 우선 다운로드하고, 없으면 원본 오디오로 자동 폴백합니다."
+        >
+          <label htmlFor="preferred-audio-lang" className="audio-lang-label">
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+            >
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+              <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+              <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+            </svg>
+            선호 오디오
+          </label>
+          <select
+            id="preferred-audio-lang"
+            className="audio-lang-select"
+            value={audioLang}
+            onChange={handleAudioLangChange}
+          >
+            {PREFERRED_AUDIO_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
+
+      {audioLang !== 'original' && (
+        <p className="audio-fallback-hint">
+          선택한 언어 트랙이 존재하는 영상은 우선 적용되며, 해당 더빙이 없는 영상은 원본 오디오로 자동 다운로드됩니다.
+        </p>
+      )}
 
       {error && <p className="error-message">{error}</p>}
 
@@ -291,9 +395,10 @@ export default function VideoListView({
             key={video.id}
             video={video}
             isShortsList={isShortsList}
-            mp3Task={taskMap[`${video.url}-mp3-720`]}
-            mp4720Task={taskMap[`${video.url}-mp4-720`]}
-            mp41080Task={taskMap[`${video.url}-mp4-1080`]}
+            audioLang={audioLang}
+            mp3Task={taskMap[`${video.url}-mp3-720-${audioLang}`]}
+            mp4720Task={taskMap[`${video.url}-mp4-720-${audioLang}`]}
+            mp41080Task={taskMap[`${video.url}-mp4-1080-${audioLang}`]}
             onDownload={downloadVideo}
           />
         ))}

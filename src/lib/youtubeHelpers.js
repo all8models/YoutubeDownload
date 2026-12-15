@@ -15,6 +15,27 @@ const ALLOWED_YOUTUBE_HOSTS = new Set([
   'www.youtu.be',
 ]);
 
+// 선호 오디오 언어 허용 목록 (포맷 선택자 인젝션 원천 차단)
+export const ALLOWED_AUDIO_LANGS = new Set([
+  'original',
+  'ko',
+  'en',
+  'ja',
+  'zh',
+  'es',
+  'fr',
+  'de',
+  'pt',
+  'ru',
+  'hi',
+  'id',
+  'ar',
+  'vi',
+  'th',
+  'it',
+  'tr',
+]);
+
 // 멤버십 전용 영상 ID 캐시
 // - 멤버십 영상이 있는 채널: 15분 캐시
 // - 멤버십 미운영(빈 결과/404) 채널: 6시간 네거티브 캐시로 불필요한 UUMO 재조회 원천 제거
@@ -106,6 +127,70 @@ export function validateFormatId(rawFormatId, defaultFormat = 'bestaudio') {
   }
 
   return { valid: true, formatId: trimmed };
+}
+
+/**
+ * 선호 오디오 언어 파라미터(audio_lang)를 검증하고 정규화합니다.
+ * - 빈 값 또는 미지정 시 'original'(원본 기본 오디오)을 반환합니다.
+ * - 화이트리스트에 없는 값이나 특수문자 주입 시 에러를 반환하여 포맷 식 오염을 차단합니다.
+ *
+ * @param {string|null|undefined} rawAudioLang
+ * @returns {{ valid: boolean, audioLang?: string, error?: string }}
+ */
+export function validateAudioLang(rawAudioLang) {
+  if (rawAudioLang === undefined || rawAudioLang === null || rawAudioLang === '') {
+    return { valid: true, audioLang: 'original' };
+  }
+
+  if (typeof rawAudioLang !== 'string') {
+    return { valid: false, error: 'Invalid audio_lang type' };
+  }
+
+  const normalized = rawAudioLang.trim().toLowerCase();
+  if (!normalized) {
+    return { valid: true, audioLang: 'original' };
+  }
+
+  if (!ALLOWED_AUDIO_LANGS.has(normalized)) {
+    return { valid: false, error: 'Unsupported audio_lang parameter' };
+  }
+
+  return { valid: true, audioLang: normalized };
+}
+
+/**
+ * MP3 다운로드용 yt-dlp 포맷 선택자를 생성합니다.
+ * - 선호 언어 지정 시 해당 언어 오디오 트랙을 최우선 선택하고, 없으면 원본(bestaudio)으로 자동 폴백합니다.
+ *
+ * @param {string} formatId
+ * @param {string} [audioLang='original']
+ * @returns {string}
+ */
+export function buildMp3FormatSelector(formatId, audioLang = 'original') {
+  if (formatId && formatId !== 'bestaudio') {
+    return formatId;
+  }
+  if (audioLang && audioLang !== 'original') {
+    return `bestaudio[language^=${audioLang}]/bestaudio/best`;
+  }
+  return 'bestaudio/best';
+}
+
+/**
+ * MP4 다운로드용 yt-dlp 포맷 선택자를 생성합니다.
+ * - 선호 언어 지정 시: (1) MP4 비디오 + 해당 언어 M4A 오디오(무손실 고속 병합) →
+ *   (2) 비디오 + 해당 언어 오디오 → (3) 해당 언어 미존재 시 원본 오디오 순서로 자동 폴백합니다.
+ *
+ * @param {number} targetQuality
+ * @param {string} [audioLang='original']
+ * @returns {string}
+ */
+export function buildMp4FormatSelector(targetQuality, audioLang = 'original') {
+  const defaultSelector = `bestvideo[ext=mp4][height<=${targetQuality}]+bestaudio[ext=m4a]/bestvideo[height<=${targetQuality}]+bestaudio/best[height<=${targetQuality}]`;
+  if (audioLang && audioLang !== 'original') {
+    return `bestvideo[ext=mp4][height<=${targetQuality}]+bestaudio[ext=m4a][language^=${audioLang}]/bestvideo[height<=${targetQuality}]+bestaudio[language^=${audioLang}]/${defaultSelector}`;
+  }
+  return defaultSelector;
 }
 
 /**

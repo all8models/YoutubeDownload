@@ -287,6 +287,7 @@ export default function Home() {
           },
         ],
         type: singleType,
+        availableAudioLanguages: data.availableAudioLanguages || [],
       });
 
     } catch (err) {
@@ -360,6 +361,7 @@ export default function Home() {
             count={listData.count}
             videos={listData.videos}
             listType={listData.type}
+            availableAudioLanguages={listData.availableAudioLanguages}
             downloadDirHandle={downloadDirHandle}
           />
         )}

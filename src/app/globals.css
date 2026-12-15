@@ -294,10 +294,73 @@ button.completed:hover {
 
 .playlist-header {
   display: flex;
-  align-items: baseline;
+  align-items: center;
+  justify-content: space-between;
   gap: 1rem;
-  margin-bottom: 1.5rem;
+  margin-bottom: 1rem;
   flex-wrap: wrap;
+}
+
+.playlist-header-main {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.multi-audio-badge {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #38bdf8;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  padding: 0.18rem 0.65rem;
+  border-radius: 9999px;
+}
+
+.audio-lang-control {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  background: var(--card-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: 9999px;
+  padding: 0.3rem 0.4rem 0.3rem 0.85rem;
+}
+
+.audio-lang-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.audio-lang-select {
+  appearance: auto;
+  background: var(--input-bg);
+  color: var(--input-text-color);
+  border: 1px solid var(--glass-border);
+  border-radius: 9999px;
+  padding: 0.32rem 0.75rem;
+  font-size: 0.83rem;
+  font-weight: 600;
+  cursor: pointer;
+  outline: none;
+  transition: border-color 0.2s ease;
+}
+
+.audio-lang-select:focus {
+  border-color: var(--accent-color);
+}
+
+.audio-fallback-hint {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  margin-bottom: 1rem;
+  padding-left: 0.2rem;
 }
 
 .playlist-title {

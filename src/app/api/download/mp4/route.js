@@ -10,7 +10,11 @@ import {
   createStreamingFileResponse,
   classifyDownloadError,
 } from '../../../../lib/cleanup';
-import { validateYouTubeUrl } from '../../../../lib/youtubeHelpers';
+import {
+  validateYouTubeUrl,
+  validateAudioLang,
+  buildMp4FormatSelector,
+} from '../../../../lib/youtubeHelpers';
 
 const tracer = trace.getTracer('youtube-downloader-download-mp4-api');
 const meter = metrics.getMeter('youtube-downloader-download-mp4-api');
@@ -28,7 +32,7 @@ const downloadDuration = meter.createHistogram('download_duration_seconds', {
  * - Docker tmpfs(/app/tmp) 메모리 디스크 위에서 8-스레드 병렬 조각 수신 및 초고속 무손실 Muxing(+faststart)
  * - 클라이언트 연결 취소(request.signal) 시 실행 중인 yt-dlp/ffmpeg 즉시 회수
  */
-async function handleMp4Download(request, rawUrl, rawQuality, method) {
+async function handleMp4Download(request, rawUrl, rawQuality, rawAudioLang, method) {
   const startTime = process.hrtime();
   let tempPath;
   let infoJsonPath;
@@ -47,7 +51,15 @@ async function handleMp4Download(request, rawUrl, rawQuality, method) {
         span.setStatus({ code: SpanStatusCode.ERROR, message: urlValidation.error });
         return NextResponse.json({ error: urlValidation.error }, { status: 400 });
       }
+
+      const langValidation = validateAudioLang(rawAudioLang);
+      if (!langValidation.valid) {
+        span.setStatus({ code: SpanStatusCode.ERROR, message: langValidation.error });
+        return NextResponse.json({ error: langValidation.error }, { status: 400 });
+      }
+
       const url = urlValidation.url;
+      const audioLang = langValidation.audioLang;
 
       const parsedQuality = parseInt(String(rawQuality || '720'), 10);
       const supportedQualities = [720, 1080];
@@ -55,10 +67,11 @@ async function handleMp4Download(request, rawUrl, rawQuality, method) {
 
       span.setAttribute('download.format', 'mp4');
       span.setAttribute('download.quality', targetQuality);
+      span.setAttribute('download.audio_lang', audioLang);
       span.setAttribute('download.url', url);
 
-      // MP4 호환 스트림(avc1+m4a) 우선 매칭으로 재인코딩 없이 초고속 컨테이너 병합(Muxing)
-      const format = `bestvideo[ext=mp4][height<=${targetQuality}]+bestaudio[ext=m4a]/bestvideo[height<=${targetQuality}]+bestaudio/best[height<=${targetQuality}]`;
+      // 선호 언어 오디오 트랙 우선 매칭 + 미존재 시 원본 오디오로 자동 폴백
+      const format = buildMp4FormatSelector(targetQuality, audioLang);
 
       tempPath = createUniqueTempPath('mp4');
       infoJsonPath = await prepareCachedInfoJsonFile(url);
@@ -93,11 +106,17 @@ async function handleMp4Download(request, rawUrl, rawQuality, method) {
         throw new Error('File was not created');
       }
 
+      const downloadFilename =
+        audioLang !== 'original'
+          ? `download_${targetQuality}p_${audioLang}.mp4`
+          : `download_${targetQuality}p.mp4`;
+
       const { response, size } = await createStreamingFileResponse(tempPath, {
         contentType: 'video/mp4',
-        filename: `download_${targetQuality}p.mp4`,
+        filename: downloadFilename,
         signal: request.signal,
       });
+      response.headers.set('X-Audio-Lang', audioLang);
 
       span.setAttribute('download.file_size', size);
       span.setStatus({ code: SpanStatusCode.OK });
@@ -140,6 +159,7 @@ export async function GET(request) {
     request,
     searchParams.get('url'),
     searchParams.get('quality'),
+    searchParams.get('audio_lang'),
     'GET'
   );
 }
@@ -151,5 +171,5 @@ export async function POST(request) {
   } catch {
     return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
   }
-  return handleMp4Download(request, body.url, body.quality, 'POST');
+  return handleMp4Download(request, body.url, body.quality, body.audio_lang, 'POST');
 }
